@@ -6,10 +6,15 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process;
 
+// --- Multi-Supervisor CLI Definition with clap ---
 #[derive(Parser)]
 #[command(name = "tzk")]
 #[command(about = "Multi-Supervisor Tanzu Kubeconfig Manager", long_about = None)]
 struct Cli {
+    /// Specify a custom config file path [default: ~/.config/tzk/config.yaml]
+    #[arg(long, short, global = true, env = "TZK_CONFIG_FILE")]
+    config_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -17,16 +22,24 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Interactively initialize environments and clusters
-    Init,
+    Init {
+        /// Shared AD username (bypasses prompt if provided)
+        #[arg(long, short)]
+        username: Option<String>,
+    },
     /// Authenticate across all supervisors and merge configurations into ~/.kube/config
-    Login,
-    /// Check if the config.yaml matches the required structural schema exactly
+    Login {
+        /// Shared AD password (can also be set via TZK_PASSWORD env var)
+        #[arg(long, short, env = "TZK_PASSWORD")]
+        password: Option<String>,
+    },
+    /// Check if the config file matches the required structural schema exactly
     Validate,
     /// Interactively switch the current-context of your active ~/.kube/config
     Use,
 }
 
-// --- Multi-Supervisor Data Structures with Strict Deserialization Constraints ---
+// --- Multi-Supervisor Data Structures ---
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SupervisorConfig {
@@ -55,7 +68,7 @@ struct LoginResponse {
 }
 
 // --- Unified Kubeconfig Generation Structures ---
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct KubeConfig {
     #[serde(rename = "apiVersion")]
     api_version: String,
@@ -67,38 +80,38 @@ struct KubeConfig {
     current_context: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeClusterItem {
     name: String,
     cluster: KubeClusterData,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeClusterData {
     #[serde(rename = "certificate-authority-data")]
     certificate_authority_data: String,
     server: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeContextItem {
     name: String,
     context: KubeContextData,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeContextData {
     cluster: String,
     user: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeUserItem {
     name: String,
     user: KubeUserData,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct KubeUserData {
     token: String,
 }
@@ -107,21 +120,25 @@ struct KubeUserData {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    match &cli.command {
-        Commands::Init => handle_init()?,
-        Commands::Login => handle_login().await?,
-        Commands::Validate => handle_validate()?,
+    // Resolve what the configuration file target path should be globally
+    let resolved_config_path = match cli.config_file {
+        Some(custom_path) => custom_path,
+        None => {
+            let mut path = dirs::config_dir().expect("Could not resolve user config directory.");
+            path.push("tzk");
+            fs::create_dir_all(&path).expect("Failed to create config folder.");
+            path.push("config.yaml");
+            path
+        }
+    };
+
+    match cli.command {
+        Commands::Init { username } => handle_init(resolved_config_path, username)?,
+        Commands::Login { password } => handle_login(resolved_config_path, password).await?,
+        Commands::Validate => handle_validate(resolved_config_path)?,
         Commands::Use => handle_use()?,
     }
     Ok(())
-}
-
-fn get_config_path() -> PathBuf {
-    let mut path = dirs::config_dir().expect("Could not resolve user config directory.");
-    path.push("tzk");
-    fs::create_dir_all(&path).expect("Failed to create config folder.");
-    path.push("config.yaml");
-    path
 }
 
 fn get_kubeconfig_path() -> PathBuf {
@@ -132,19 +149,19 @@ fn get_kubeconfig_path() -> PathBuf {
     path
 }
 
-// --- Multi-Environment Interactive Init ---
-fn handle_init() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== tzk Configuration Setup ===\n");
+// --- Dynamic Interactive / Flag Init ---
+fn handle_init(
+    config_path: PathBuf,
+    flag_username: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!("=== tzk Configuration Setup ===");
+    println!("Target configuration path: {:?}\n", config_path);
 
-    let config_path = get_config_path();
     let mut existing_config: Option<AppConfig> = None;
 
     // 1. Check if a config file already exists
-    if config_path.exists() {
-        println!(
-            "\x1B[33mAn existing configuration file was found at {:?}\x1B[0m",
-            config_path
-        );
+    if config_path.exists() && flag_username.is_none() {
+        println!("\x1B[33mAn existing configuration file was found.\x1B[0m");
 
         let choices = vec![
             "Append new environments to the existing config",
@@ -182,12 +199,15 @@ fn handle_init() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 2. Resolve the Username
-    let username = match &existing_config {
-        Some(config) => config.username.clone(),
-        None => Input::new()
-            .with_prompt("Enter your Username (e.g., user@domain.local)")
-            .interact_text()?,
+    // Resolve Username prioritizing flag -> existing config -> interactive prompt
+    let username = match flag_username {
+        Some(user) => user,
+        None => match &existing_config {
+            Some(config) => config.username.clone(),
+            None => Input::new()
+                .with_prompt("Enter your Username (e.g., user@domain.local)")
+                .interact_text()?,
+        },
     };
 
     // 3. Resolve the Supervisors list (either new or starting with existing ones)
@@ -268,22 +288,31 @@ fn handle_init() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// --- Concurrent Authenticator Logic with Smart Merging ---
-async fn handle_login() -> Result<(), Box<dyn std::error::Error>> {
-    let config_path = get_config_path();
+// --- Dynamic Concurrent Login Authenticator with Smart Merging ---
+async fn handle_login(
+    config_path: PathBuf,
+    flag_password: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let config_file = match File::open(&config_path) {
         Ok(file) => file,
         Err(_) => {
-            eprintln!("\x1B[31mError:\x1B[0m config.yaml not found. Run 'tzk init' first.");
+            eprintln!(
+                "\x1B[31mError:\x1B[0m Configuration file not found at {:?}. Run 'tzk init' first.",
+                config_path
+            );
             process::exit(1);
         }
     };
 
     let app_config: AppConfig = serde_yaml::from_reader(config_file)?;
 
-    let password = Password::new()
-        .with_prompt(format!("Enter password for {}", app_config.username))
-        .interact()?;
+    // Resolve Password prioritizing flag/env-var -> interactive masked prompt
+    let password = match flag_password {
+        Some(pass) => pass,
+        None => Password::new()
+            .with_prompt(format!("Enter password for {}", app_config.username))
+            .interact()?,
+    };
 
     // Wrap client in an Arc if shared across threads, but reqwest::Client
     // already uses an internal Arc internally and clone() is cheap and safe.
@@ -300,7 +329,10 @@ async fn handle_login() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Build a collection of futures to process concurrently
     let mut login_tasks = Vec::new();
 
-    println!("\nSpawning concurrent authentication workers across environments...");
+    println!(
+        "\nSpawning concurrent authentication workers using file: {:?}",
+        config_path
+    );
 
     for env in &app_config.supervisors {
         for cluster_name in &env.clusters {
@@ -370,7 +402,7 @@ async fn handle_login() -> Result<(), Box<dyn std::error::Error>> {
                 name: dynamic_context_name.clone(),
                 cluster: KubeClusterData {
                     certificate_authority_data: ca_data,
-                    server,
+                    server: format!("https://{}:6443", server),
                 },
             });
 
@@ -475,9 +507,8 @@ async fn handle_login() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// --- Step 3: Schema Validation Logic ---
-fn handle_validate() -> Result<(), Box<dyn std::error::Error>> {
-    let config_path = get_config_path();
+// --- Schema Validation Logic ---
+fn handle_validate(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     println!("Checking configuration at: {:?}\n", config_path);
 
     let config_file = match File::open(&config_path) {
@@ -557,8 +588,7 @@ fn handle_use() -> Result<(), Box<dyn std::error::Error>> {
 
     // Read the current file into an untyped Value map to accommodate any existing schema variations
     let file = File::open(&kubeconfig_path)?;
-    let mut kubeconfig: serde_json::Value = serde_yaml::from_reader(file)
-        .expect("Failed to parse standard kubeconfig YAML layout safely.");
+    let mut kubeconfig: serde_json::Value = serde_yaml::from_reader(file)?;
 
     // Extract names from contexts array safely
     let contexts = kubeconfig
