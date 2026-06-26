@@ -37,6 +37,10 @@ enum Commands {
     Validate,
     /// Interactively switch the current-context of your active ~/.kube/config
     Use,
+    /// Interactively delete an environment or individual guest clusters
+    Delete,
+    /// Check the remaining authentication validity lifetime for your contexts
+    Status,
 }
 
 #[tokio::main]
@@ -62,7 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Validate => config::handle_validate(resolved_config_path)?,
         Commands::Use => kubeconfig::handle_use()?,
+        Commands::Delete => commands::delete::handle_delete(resolved_config_path)?,
+        Commands::Status => commands::status::handle_status()?,
     }
     Ok(())
 }
-
