@@ -5,14 +5,14 @@ edition = "2024"
 
 [dependencies]
 tokio = { version = "1.35", features = ["full"] }
-reqwest = { version = "0.11", features = ["json"] }
+reqwest = { version = "0.13.4", features = ["json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 clap = { version = "4.4", features = ["derive", "env"] }
-dialoguer = "0.11"
-dirs = "5.0"
+dialoguer = "0.12"
+dirs = "6.0"
 futures = "0.3"
-jsonwebtoken = "9.3"
+jsonwebtoken = "10.4"
 base64 = "0.22"
 chrono = "0.4"
