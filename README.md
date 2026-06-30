@@ -11,19 +11,22 @@
 
 ## Installation
 
-Ensure you have a modern Rust toolchain installed (supporting Edition 2024+).
+You can install `tzk` by downloading the pre-compiled binary for your architecture directly from the GitHub Releases page, or by compiling it from source.
 
 ```bash
-# Clone the repository
-git clone <your-repository-url>/tzk.git
-cd tzk
+# Detect OS architecture and fetch the binary from GitHub Releases
+OS_TYPE=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH_TYPE=$(uname -m)
 
-# Compile optimized release binaries
-cargo build --release
+if [ "$ARCH_TYPE" = "x86_64" ]; then ARCH_TYPE="amd64"; fi
+if [ "$ARCH_TYPE" = "aarch64" ]; then ARCH_TYPE="arm64"; fi
 
-# Place the executable in your system execution path
-sudo cp target/release/tzk /usr/local/bin/
+# Download the specific binary asset matching your environment
+curl -sL "https://github.com/fitsegreat/tzk/releases/latest/download/tzk-${OS_TYPE}-${ARCH_TYPE}" -o tzk
 
+# Grant executable rights and move it into your local path routing
+chmod +x tzk
+sudo mv tzk /usr/local/bin/
 ```
 
 ## Configuration File Schema
