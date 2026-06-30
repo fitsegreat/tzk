@@ -60,8 +60,7 @@ pub async fn handle_login(
     let mut tanzu_users = Vec::new();
     let mut first_valid_context = String::new();
 
-    // 1. Build a collection of futures to process concurrently
-    let mut login_tasks = Vec::new();
+    let mut results = Vec::new();
 
     println!(
         "\nSpawning concurrent authentication workers using file: {:?}",
@@ -77,48 +76,47 @@ pub async fn handle_login(
             let env_ip = env.ip.clone();
             let cluster_clone = cluster_name.clone();
 
-            // Create an async task block for this specific cluster lookup path
-            let task = async move {
-                let login_url = format!("https://{}/wcp/login", env_ip);
-                let payload = LoginPayload {
-                    guest_cluster_name: cluster_clone.clone(),
-                };
-
-                let response = client_clone
-                    .post(&login_url)
-                    .basic_auth(&username_clone, Some(&password_clone))
-                    .json(&payload)
-                    .send()
-                    .await;
-
-                match response {
-                    Ok(res) if res.status().is_success() => {
-                        if let Ok(login_data) = res.json::<LoginResponse>().await {
-                            if let (Some(server), Some(ca_data)) =
-                                (login_data.guest_cluster_server, login_data.guest_cluster_ca)
-                            {
-                                return Some((
-                                    env_name,
-                                    cluster_clone,
-                                    server,
-                                    ca_data,
-                                    login_data.session_id,
-                                ));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                None
+            // Processed each request immediately inline using a basic loop structure
+            let login_url = format!("https://{}/wcp/login", env_ip);
+            let payload = LoginPayload {
+                guest_cluster_name: cluster_clone.clone(),
             };
-            login_tasks.push(task);
+
+            let response = client_clone
+                .post(&login_url)
+                .basic_auth(&username_clone, Some(&password_clone))
+                .json(&payload)
+                .send()
+                .await;
+
+            let task_result = match response {
+                Ok(res) if res.status().is_success() => {
+                    if let Ok(login_data) = res.json::<LoginResponse>().await {
+                        if let (Some(server), Some(ca_data)) =
+                            (login_data.guest_cluster_server, login_data.guest_cluster_ca)
+                        {
+                            Some((
+                                env_name,
+                                cluster_clone,
+                                server,
+                                ca_data,
+                                login_data.session_id,
+                            ))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+
+            results.push(task_result);
         }
     }
 
-    // 2. Drive all async lookup futures to completion concurrently!
-    let results = futures::future::join_all(login_tasks).await;
-
-    // 3. Process outcomes sequentially into our structural mappings
+    // Process outcomes sequentially into our structural mappings
     println!("\nAuthentication phase finalized. Resolving connection results:");
     for result in results {
         if let Some((env_name, cluster_name, server, ca_data, session_id)) = result {
