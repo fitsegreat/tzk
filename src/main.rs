@@ -23,13 +23,13 @@ struct Cli {
 enum Commands {
     /// Interactively initialize environments and clusters
     Init {
-        /// Shared AD username (bypasses prompt if provided)
+        /// username (bypasses prompt if provided)
         #[arg(long, short)]
         username: Option<String>,
     },
     /// Authenticate across all supervisors and merge configurations into ~/.kube/config
     Login {
-        /// Shared AD password (can also be set via TZK_PASSWORD env var)
+        /// password (can also be set via TZK_PASSWORD env var)
         #[arg(long, short, env = "TZK_PASSWORD")]
         password: Option<String>,
     },
