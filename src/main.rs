@@ -10,6 +10,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "tzk")]
 #[command(about = "Multi-Supervisor Tanzu Kubeconfig Manager", long_about = None)]
+#[command(version)]
 struct Cli {
     /// Specify a custom config file path [default: ~/.config/tzk/config.yaml]
     #[arg(long, short, global = true, env = "TZK_CONFIG_FILE")]
